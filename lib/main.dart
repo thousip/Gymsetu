@@ -13,6 +13,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'model.dart';
+import 'motion.dart';
+part 'owner.dart';
 
 const lime = Color(0xffcefa68),
     ink = Color(0xff15231f),
@@ -80,6 +82,7 @@ class Desk extends StatefulWidget {
 class _Desk extends State<Desk> {
   RowData data = {};
   String branch = '', query = '', filter = 'All', error = '';
+  bool introduced = false;
   bool owner = true, ready = false, syncing = false, dirty = false;
   int tab = 0, version = 0, revision = 0;
   Timer? timer;
@@ -144,7 +147,8 @@ class _Desk extends State<Desk> {
   Future<void> sync() async {
     if (!cloud || syncing || db.auth.currentUser == null || error == 'Conflict')
       return;
-    syncing = true;
+    if (!mounted) return;
+    setState(() => syncing = true);
     final before = revision;
     try {
       final id = db.auth.currentUser!.id;
@@ -231,6 +235,7 @@ class _Desk extends State<Desk> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: TextFormField(
+                    maxLines: f == 'Message' ? 5 : 1,
                     initialValue: fields[f],
                     obscureText: f == 'Password',
                     decoration: InputDecoration(labelText: f),
@@ -330,15 +335,36 @@ class _Desk extends State<Desk> {
   );
   Widget small(String s) =>
       Text(s, style: TextStyle(fontSize: 13, color: colors.onSurfaceVariant));
-  Widget box(Widget child, {Color? color, double pad = 16}) => Container(
-    width: double.infinity,
-    margin: const EdgeInsets.only(bottom: 10),
-    padding: EdgeInsets.all(pad),
-    decoration: BoxDecoration(
-      color: color ?? colors.surface,
-      borderRadius: BorderRadius.circular(22),
+  Widget box(Widget child, {Color? color, double pad = 16}) => Press(
+    child: Container(
+      width: double.infinity,
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: EdgeInsets.all(pad),
+      decoration: BoxDecoration(
+        color: color ?? colors.surface,
+        gradient: color == ink
+            ? const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  Color(0xff184638),
+                  Color(0xff0d2924),
+                  Color(0xff091c19),
+                ],
+              )
+            : null,
+        boxShadow: [
+          BoxShadow(
+            blurRadius: 18,
+            offset: const Offset(0, 6),
+            color: Colors.black.withValues(alpha: color == ink ? 0.12 : .035),
+          ),
+        ],
+        border: Border.all(color: colors.onSurface.withValues(alpha: .05)),
+        borderRadius: BorderRadius.circular(22),
+      ),
+      child: Material(type: MaterialType.transparency, child: child),
     ),
-    child: Material(type: MaterialType.transparency, child: child),
   );
   Widget tile(
     IconData icon,
@@ -449,7 +475,22 @@ class _Desk extends State<Desk> {
       children: [
         small(DateFormat('EEEE, d MMMM').format(DateTime.now()).toUpperCase()),
         gap(4),
-        heading('Overview', 32),
+        Row(
+          children: [
+            Expanded(child: heading('Overview', 32)),
+            if (owner)
+              IconButton.filledTonal(
+                tooltip: 'Renewal desk',
+                onPressed: renewals,
+                icon: Badge(
+                  isLabelVisible: members.any(
+                    (m) => queueFor(m, list('payments')) == 'Owner decision',
+                  ),
+                  child: const Icon(Icons.notifications_none_rounded),
+                ),
+              ),
+          ],
+        ),
         gap(16),
         box(
           DefaultTextStyle.merge(
@@ -501,40 +542,12 @@ class _Desk extends State<Desk> {
                   ],
                 ),
                 gap(),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
-                  children: [
-                    for (int i = 0; i < 7; i++)
-                      Expanded(
-                        child: Column(
-                          children: [
-                            Container(
-                              height:
-                                  5 +
-                                  60 *
-                                      counts[i] /
-                                      (counts.reduce((a, b) => a > b ? a : b) +
-                                          1),
-                              width: 25,
-                              decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(7),
-                                color: i == 6 ? lime : const Color(0xff406255),
-                              ),
-                            ),
-                            gap(9),
-                            Text(
-                              DateFormat(
-                                'E',
-                              ).format(DateTime.parse(day(i - 6))),
-                              style: TextStyle(
-                                color: i == 6 ? lime : Colors.white70,
-                                fontSize: 11,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                  ],
+                PulseChart(
+                  counts,
+                  List.generate(
+                    7,
+                    (i) => DateFormat('E').format(DateTime.parse(day(i - 6))),
+                  ),
                 ),
               ],
             ),
@@ -589,6 +602,13 @@ class _Desk extends State<Desk> {
             () async {
               if (await unlock()) go(3);
             },
+          ),
+        if (owner)
+          tile(
+            Icons.mark_chat_unread_outlined,
+            'Renewal desk',
+            "${members.where((m) => queueFor(m, list('payments')) == 'Due today').length} due today • ${members.where((m) => queueFor(m, list('payments')) == 'Owner decision').length} need a decision",
+            renewals,
           ),
         section('Renewals', 'View all', () => go(1, 'Renewals')),
         if (due.isEmpty) small('No renewals due this week.'),
@@ -1070,16 +1090,15 @@ class _Desk extends State<Desk> {
   Future<void> outreach() async {
     final group = await choose('WhatsApp • manual send', [
       'Renewal reminders',
-      'Expired over 7 days',
+
       'Birthdays',
       'All members',
     ]);
     if (group == null) return;
+    if (group == 'Renewal reminders') return renewals();
     final pool = members
         .where(
           (m) => switch (group) {
-            'Renewal reminders' => reminderDue(m, list('payments')),
-            'Expired over 7 days' => left(m) < -7,
             'Birthdays' =>
               m['birthday'] == DateFormat('dd-MM').format(DateTime.now()),
             _ => true,
@@ -1092,26 +1111,7 @@ class _Desk extends State<Desk> {
     ]);
     if (who == null) return;
     final m = pool.firstWhere((m) => who.endsWith(m['id'].substring(0, 8)));
-    if (m['phone'] == '') return toast('Add a phone number first');
-    final greeting = switch (m['language']) {
-      'Hindi' => 'नमस्ते',
-      'Telugu' => 'నమస్కారం',
-      _ => 'Hi',
-    };
-    final msg = await form('Review WhatsApp message', {
-      'Message':
-          "$greeting ${m['name']}! ${group == 'Birthdays'
-              ? 'Happy birthday!'
-              : group == 'Renewal reminders'
-              ? 'Membership expiry • ${m['until']}'
-              : ''} — ${data['gym']}",
-    }, action: 'Open WhatsApp');
-    if (msg == null) return;
-    final uri = Uri.https('wa.me', "/91${m['phone']}", {
-      'text': msg['Message'],
-    });
-    if (!await launchUrl(uri, mode: LaunchMode.externalApplication))
-      toast('Could not open WhatsApp');
+    await compose(m, group);
   }
 
   Future<void> branches() async {
@@ -1178,9 +1178,9 @@ class _Desk extends State<Desk> {
         ),
         tile(
           Icons.badge_outlined,
-          'Staff records',
-          'Salary and commission',
-          () => manage('staff', 'Staff', ['Name', 'Salary', 'Commission']),
+          'Team & payroll',
+          'Attendance, payouts and bonuses',
+          team,
         ),
         tile(
           Icons.fitness_center,
@@ -1331,8 +1331,13 @@ class _Desk extends State<Desk> {
   );
   @override
   Widget build(BuildContext context) {
-    if (!ready)
-      return const Scaffold(body: Center(child: CircularProgressIndicator()));
+    if (!ready || !introduced)
+      return Intro(
+        busy: !ready,
+        finish: () {
+          if (mounted && !introduced) setState(() => introduced = true);
+        },
+      );
     if (data.isEmpty) return welcome();
     return Scaffold(
       body: SafeArea(
@@ -1346,19 +1351,7 @@ class _Desk extends State<Desk> {
                   padding: const EdgeInsets.fromLTRB(18, 12, 14, 14),
                   child: Row(
                     children: [
-                      Container(
-                        height: 42,
-                        width: 42,
-                        decoration: BoxDecoration(
-                          color: lime,
-                          borderRadius: BorderRadius.circular(14),
-                        ),
-                        child: const Icon(
-                          Icons.bolt_rounded,
-                          color: ink,
-                          size: 30,
-                        ),
-                      ),
+                      const Mark(),
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
@@ -1390,22 +1383,26 @@ class _Desk extends State<Desk> {
                     ],
                   ),
                 ),
+                if (syncing) const LinearProgressIndicator(minHeight: 2),
                 if (error == 'Conflict')
                   const Text(
                     'Cloud changes detected. Local edits paused for review.',
                   ),
                 Expanded(
-                  child: ListView(
-                    key: ValueKey('$branch-$tab'),
-                    padding: const EdgeInsets.fromLTRB(18, 4, 18, 36),
-                    children: [
-                      switch (tab) {
-                        0 => home(),
-                        1 => people(),
-                        3 => payments(),
-                        _ => tools(),
-                      },
-                    ],
+                  child: Reveal(
+                    key: ValueKey('page-$branch-$tab'),
+                    child: ListView(
+                      key: ValueKey('$branch-$tab'),
+                      padding: const EdgeInsets.fromLTRB(18, 4, 18, 36),
+                      children: [
+                        switch (tab) {
+                          0 => home(),
+                          1 => people(),
+                          3 => payments(),
+                          _ => tools(),
+                        },
+                      ],
+                    ),
                   ),
                 ),
               ],
@@ -1432,7 +1429,16 @@ class _Desk extends State<Desk> {
             (Icons.tune, 'More'),
           ])
             NavigationDestination(
-              icon: Icon(entry.$1),
+              icon: entry.$2 == 'Check in'
+                  ? Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: lime,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(entry.$1, color: ink),
+                    )
+                  : Icon(entry.$1),
               selectedIcon: Icon(entry.$1, color: ink),
               label: entry.$2,
             ),

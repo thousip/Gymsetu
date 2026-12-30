@@ -80,4 +80,73 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Owner tools'), findsNothing);
   });
+  test('Owner chooses follow-up after a week, payment suspends reminders', () {
+    final m = sample()['members'][1];
+    m['until'] = day(-8);
+    expect(queueFor(m, []), 'Owner decision');
+    m['follow'] = 'Continue daily';
+    expect(queueFor(m, []), 'Due today');
+    m['draftDay'] = day();
+    expect(queueFor(m, []), 'Opened today');
+    m['follow'] = 'Stop';
+    expect(queueFor(m, []), 'Paused');
+    m['follow'] = 'Follow up';
+    expect(queueFor(m, []), 'Follow up');
+    expect(
+      queueFor(m, [
+        {'pending': true, 'id': m['id']},
+      ]),
+      '',
+    );
+    renew(m, 30);
+    expect(m['follow'], isNull);
+    expect(queueFor(m, []), '');
+  });
+  test('Payroll preserves rates by month and prevents overpayment', () {
+    final s = sample()['staff'][0];
+    final l = ledger(s, '2026-12');
+    l['bonus'] = 800;
+    expect(outstanding(l), 20000);
+    expect(payStaff(l, 5000), isTrue);
+    expect(payStaff(l, 15001), isFalse);
+    s['Salary'] = '20000';
+    expect(outstanding(ledger(s, '2027-01')), 21200);
+    expect(outstanding(ledger(s, '2026-12')), 15000);
+  });
+  testWidgets('Branded startup and renewal desk', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.physicalSize = const Size(360, 800);
+    t.view.devicePixelRatio = 1;
+    await t.pumpWidget(const GymSetu());
+    await t.pump(const Duration(milliseconds: 650));
+    expect(find.text('GymS'), findsOneWidget);
+    await t.pumpAndSettle();
+    await t.tap(find.byTooltip('Renewal desk'));
+    await t.pumpAndSettle();
+    expect(find.textContaining('Due today'), findsOneWidget);
+    await t.tap(find.text('Meera Shah').last);
+    await t.pumpAndSettle();
+    expect(find.text('Review WhatsApp message'), findsOneWidget);
+  });
+  testWidgets('Owner marks staff attendance', (t) async {
+    SharedPreferences.setMockInitialValues({});
+    t.view.physicalSize = const Size(390, 844);
+    t.view.devicePixelRatio = 1;
+    await t.pumpWidget(const GymSetu());
+    await t.pumpAndSettle();
+    await t.tap(find.text('More'));
+    await t.pumpAndSettle();
+    await t.ensureVisible(find.text('Team & payroll'));
+    await t.pumpAndSettle();
+    for (final label in [
+      'Team & payroll',
+      'Nikhil Rao',
+      'Today • Mark attendance',
+      'Present',
+    ]) {
+      await t.tap(find.text(label).last);
+      await t.pumpAndSettle();
+    }
+    expect(find.text('Attendance saved'), findsOneWidget);
+  });
 }

@@ -15,7 +15,7 @@ String status(RowData m) => m['frozen'] != null
     ? 'Frozen'
     : left(m) < 0
     ? 'Expired'
-    : left(m) < 7
+    : left(m) <= 7
     ? 'Due soon'
     : 'Active';
 String? blocked(RowData m, String branch, List visits) {
@@ -29,6 +29,8 @@ String? blocked(RowData m, String branch, List visits) {
 }
 
 void renew(RowData m, int days) {
+  m.remove('follow');
+  m.remove('draftDay');
   m['until'] = day(max(0, left(m)) + days);
 }
 
@@ -56,6 +58,12 @@ RowData empty(String gym, String branch) => {
 };
 RowData sample() {
   final d = empty('Iron District', 'Madhapur');
+  d['staff'].add(<String, dynamic>{
+    'Name': 'Nikhil Rao',
+    'Salary': '18000',
+    'Commission': '1200',
+    'branch': 'Madhapur',
+  });
   d['branches'].add('Kondapur');
   d['plans'].add({'name': 'Quarterly', 'days': 90, 'price': 3900});
   final names =
@@ -87,4 +95,63 @@ RowData sample() {
     }
   }
   return d;
+}
+
+String queueFor(RowData m, List payments) {
+  if (m['deleted'] == true ||
+      m['frozen'] != null ||
+      payments.any((p) => p['id'] == m['id'] && p['pending'] == true))
+    return '';
+  if (left(m) < -7) {
+    switch (m['follow']) {
+      case 'Stop':
+        return 'Paused';
+      case 'Follow up':
+        return 'Follow up';
+      case 'Continue daily':
+        break;
+      default:
+        return 'Owner decision';
+    }
+  } else if (!reminderDays().contains(left(m)))
+    return '';
+  return m['draftDay'] == day() ? 'Opened today' : 'Due today';
+}
+
+String draftText(RowData m, String gym, {bool birthday = false}) {
+  final name = m['name'], date = m['until'];
+  final expired = left(m) < 0;
+  return switch (m['language']) {
+    'Hindi' =>
+      birthday
+          ? 'जन्मदिन की शुभकामनाएँ, $name! — $gym'
+          : 'नमस्ते $name! आपकी सदस्यता $date को ${expired ? 'समाप्त हो गई है' : 'समाप्त होगी'}। नवीनीकरण के लिए हमसे संपर्क करें। — $gym',
+    'Telugu' =>
+      birthday
+          ? 'పుట్టినరోజు శుభాకాంక్షలు $name! — $gym'
+          : 'నమస్కారం $name! మీ సభ్యత్వం $date న ${expired ? 'ముగిసింది' : 'ముగుస్తుంది'}. రెన్యువల్ కోసం మమ్మల్ని సంప్రదించండి. — $gym',
+    _ =>
+      birthday
+          ? 'Happy birthday, $name! — $gym'
+          : 'Hi $name! Your membership ${expired ? 'expired' : 'expires'} on $date. Reply to renew. — $gym',
+  };
+}
+
+Map<String, dynamic> ledger(RowData s, String month) {
+  final months = s['months'] ??= <String, dynamic>{};
+  return months[month] ??= <String, dynamic>{
+    'Salary': int.parse(s['Salary'].toString()),
+    'Commission': int.parse(s['Commission'].toString()),
+    'bonus': 0,
+    'paid': 0,
+    'attendance': <String, dynamic>{},
+  };
+}
+
+int outstanding(RowData l) =>
+    l['Salary'] + l['Commission'] + l['bonus'] - l['paid'];
+bool payStaff(RowData l, int value) {
+  if (value <= 0 || value > outstanding(l)) return false;
+  l['paid'] += value;
+  return true;
 }
