@@ -452,7 +452,7 @@ class _Desk extends State<Desk> {
         heading('Overview', 32),
         gap(16),
         box(
-          DefaultTextStyle(
+          DefaultTextStyle.merge(
             style: const TextStyle(color: Colors.white),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -612,7 +612,7 @@ class _Desk extends State<Desk> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        section('Members', '＋ Add member', () => edit()),
+        section('Members', '+ Add member', () => edit()),
         TextField(
           onChanged: (v) => setState(() => query = v),
           decoration: const InputDecoration(
@@ -789,7 +789,7 @@ class _Desk extends State<Desk> {
                   color: ink,
                   width: 320,
                   padding: const EdgeInsets.all(22),
-                  child: DefaultTextStyle(
+                  child: DefaultTextStyle.merge(
                     style: const TextStyle(color: Colors.white, fontSize: 16),
                     child: Column(
                       children: [
@@ -1018,11 +1018,11 @@ class _Desk extends State<Desk> {
       'Received  ${money(sales)}',
       'Expenses  ${money(cost)}',
       'Net cash  ${money(sales - cost)}',
-      '＋ Expense',
+      '+ Expense',
       for (final e in here('expenses'))
         "${e['Description']} • ${money(e['Amount'])}",
     ]);
-    if (action == '＋ Expense') {
+    if (action == '+ Expense') {
       final f = await form('New expense', {'Description': '', 'Amount': ''});
       if (f == null) return;
       list('expenses').add({
@@ -1040,7 +1040,7 @@ class _Desk extends State<Desk> {
     if (['staff', 'equipment'].contains(k) && !await unlock()) return;
     final rows = k == 'plans' ? list(k) : here(k);
     final pick = await choose(title, [
-      '＋ Add',
+      '+ Add',
       for (final r in rows) fields.map((f) => r[f]).join(' • '),
     ]);
     if (pick == null) return;
@@ -1117,10 +1117,10 @@ class _Desk extends State<Desk> {
   Future<void> branches() async {
     final b = await choose('Switch branch', [
       ...list('branches'),
-      if (owner) '＋ Add branch',
+      if (owner) '+ Add branch',
     ]);
     if (b == null) return;
-    if (b == '＋ Add branch') {
+    if (b == '+ Add branch') {
       final f = await form('New branch', {'Branch name': ''});
       if (f == null) return;
       final name = f.values.first;
@@ -1382,7 +1382,7 @@ class _Desk extends State<Desk> {
                           onPressed: branches,
                           icon: const Icon(Icons.place_outlined, size: 17),
                           label: Text(
-                            '$branch ▾',
+                            '$branch',
                             overflow: TextOverflow.ellipsis,
                           ),
                         ),
