@@ -22,8 +22,22 @@ jobs:
       - run: flutter pub get
       - run: dart analyze lib test
       - run: flutter test
-      - run: flutter build apk --debug
+      - name: Build isolated Android pilot
+        env:
+          GYMSETU_PILOT_ID: b${{ github.run_id }}a${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          flutter build apk --debug
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/gymsetu-badging.txt"
+          grep -F "package: name='com.gymsetu.app.pilot.$GYMSETU_PILOT_ID'" "$RUNNER_TEMP/gymsetu-badging.txt"
+          grep -F "application-label:'GymSetu Pilot'" "$RUNNER_TEMP/gymsetu-badging.txt"
+          grep -F "launchable-activity: name='com.gymsetu.app.MainActivity'" "$RUNNER_TEMP/gymsetu-badging.txt"
+          cp "$apk" GymSetu-Pilot.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: GymSetu-0.3-Android
-          path: build/app/outputs/flutter-apk/app-debug.apk
+          name: GymSetu-Pilot-Android
+          path: GymSetu-Pilot.apk
+          if-no-files-found: error

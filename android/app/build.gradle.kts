@@ -30,6 +30,13 @@ android {
     }
 
     buildTypes {
+        debug {
+            // Disposable CI keys cannot reliably update earlier pilot installations.
+            val pilotId = System.getenv("GYMSETU_PILOT_ID") ?: "local"
+            require(pilotId.matches(Regex("[a-z][a-z0-9_]*")))
+            applicationIdSuffix = ".pilot.$pilotId"
+            versionNameSuffix = "-$pilotId"
+        }
         release {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
