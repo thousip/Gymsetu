@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSMicrophoneUsageDescription</key><string>Listen when you start a GymSetu voice command.</string>
+    <key>NSSpeechRecognitionUsageDescription</key><string>Convert your voice commands to text.</string>
     <key>NSCameraUsageDescription</key><string>Scan member QR passes.</string>
     <key>NSPhotoLibraryUsageDescription</key><string>Choose a member photo for identity checks.</string>
     <key>NSFaceIDUsageDescription</key><string>Unlock private owner tools.</string>

@@ -1,10 +1,11 @@
 name: gymsetu
 description: Branch-aware gym management for owners and trainers
 publish_to: none
-version: 0.2.0+2
+version: 0.3.0+3
 environment:
   sdk: ">=3.8.0 <4.0.0"
 dependencies:
+  speech_to_text: ^7.5.0
   material_ui: ^1.1.0
   flutter:
     sdk: flutter

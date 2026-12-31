@@ -1,0 +1,50 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>GymSetu · Platform</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f6f2;color:#132e26;font:15px system-ui,sans-serif}header,main{max-width:1140px;margin:auto;padding:24px}header,nav{display:flex;align-items:center;gap:12px}header{border-bottom:1px solid #dce4df}b{font-size:21px;letter-spacing:-1px}header span{margin-left:auto}svg{background:#cefa68;border-radius:13px;padding:4px}small,span,label{color:#50685e}h1{font-size:clamp(28px,5vw,44px);letter-spacing:-1.8px;margin:16px 0}form,article,.panel{background:white;padding:24px;border-radius:23px;box-shadow:0 8px 26px #11272107}form{max-width:440px;margin:7vh auto}input,button{padding:13px;border:1px solid #d5ded7;border-radius:13px;font:inherit;max-width:100%}input{width:100%;margin:6px 0 18px}button{cursor:pointer;background:#133a2b;color:white;border:0;font-size:14px;font-weight:600}button:hover{background:#23543e}form button{width:100%}.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:14px;margin:22px 0}article:first-child{background:#103a2c;color:#cefa68}article:first-child small{color:white}strong{display:block;font-size:26px;margin-top:10px}.panel{overflow:auto}table{width:100%;text-align:left;border-collapse:collapse;white-space:nowrap}td,th{padding:16px 10px;border-bottom:1px solid #e9eee9}th{color:#566e61;font-size:12px;text-transform:uppercase}td button{padding:8px;margin:2px}nav{flex-wrap:wrap}nav h1{margin-right:auto}#msg{color:#ac3525}#filter{max-width:370px}
+</style>
+<header><svg width="42" height="42" viewBox="0 0 48 48"><path stroke="#10291f" stroke-width="5" stroke-linecap="round" d="M11 32l6-12M21 28l6-12M31 24l6-12M14 26l20-8"/></svg><b>GymSetu</b><span>Platform admin</span></header>
+<main><div role="alert" id="msg"></div>
+<form id="login"><small>PRIVATE ACCESS</small><h1>Welcome back</h1><label>Email<input id="email" type="email" autocomplete="username" required></label><label>Password<input id="pass" type="password" autocomplete="current-password" required></label><button>Sign in</button></form>
+<section id="dashboard" hidden><nav><h1>Gym overview</h1><button id="refresh">Refresh</button><button id="logout">Sign out</button></nav>
+<div class="metrics" id="metrics"></div>
+<div class="panel"><input id="filter" type="search" aria-label="Filter gyms" placeholder="Search gyms or plans"><table><thead><tr><th>Gym</th><th>Branches</th><th>Plan</th><th>Expires</th><th>Received</th><th>Access</th><th>Actions</th></tr></thead><tbody id="rows"></tbody></table><p id="empty">No matching gyms</p></div></section></main>
+<script>
+const host='https://aqylkezhehqsfmhimegg.supabase.co',apikey='sb_publishable_jUlD_iTi8SrIv0G8XtXwqA_baNz-ri5',el=id=>document.getElementById(id)
+let token='',gyms=[]
+const money=n=>'₹'+Number(n).toLocaleString('en-IN')
+function text(tag,value,parent){const t=document.createElement(tag); t.textContent=value;parent.append(t);return t}
+function draw(){
+ const metrics=el('metrics');metrics.replaceChildren()
+ for(const [k,v] of [['Receipts',money(gyms.reduce((a,g)=>a+Number(g.revenue),0))],['Gyms',gyms.length],['Branches',gyms.reduce((a,g)=>a+g.branches,0)],['Trials',gyms.filter(g=>g.plan==='Trial').length],['Suspended',gyms.filter(g=>g.suspended).length]]){
+ const a=text('article','',metrics);text('small',k,a);text('strong',v,a)
+ }
+ const body=el('rows');body.replaceChildren()
+ for(const g of gyms.filter(g=>(g.title+' '+g.plan).toLowerCase().includes(el('filter').value.toLowerCase()))){
+ const r=text('tr','',body)
+ for(const v of [g.title,g.branches,g.plan,g.valid_until||'—',money(g.revenue),g.suspended?'Suspended':'Enabled'])text('td',v,r)
+ const box=text('td','',r)
+ const label=g.suspended?'Restore':'Suspend'
+ text('button',label,box).onclick=()=>{if(confirm(label+' '+g.title+'?'))load({id:g.owner_id,suspended:!g.suspended})}
+ if(['Pilot','Trial'].includes(g.plan))text('button','Grant 7 days',box).onclick=()=>{if(confirm('Start a fresh seven-day trial for '+g.title+'?'))load({id:g.owner_id,extend:true})}
+ }
+ el('empty').hidden=body.children.length>0
+}
+async function load(change={}){
+ try{
+ const r=await fetch(host+'/functions/v1/gymsetu',{method:'POST',headers:{apikey,Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({action:'admin',...change})})
+ if(!r.ok)throw Error()
+ gyms=(await r.json()).rows;el('msg').textContent='';el('login').hidden=true;el('dashboard').hidden=false;draw()
+ }catch{clearSession();el('msg').textContent='Admin access unavailable. Check your role and sign in again.'}
+}
+function clearSession(){token='';gyms=[];el('dashboard').hidden=true;el('login').hidden=false;draw()}
+el('login').onsubmit=async e=>{
+ e.preventDefault()
+ try{
+ const r=await fetch(host+'/auth/v1/token?grant_type=password',{method:'POST',headers:{apikey,'Content-Type':'application/json'},body:JSON.stringify({email:el('email').value,password:el('pass').value})})
+ if(!r.ok)throw Error()
+ token=(await r.json()).access_token;await load()
+ }catch{el('msg').textContent='Could not sign in. Check credentials and connection.'}
+ finally{el('pass').value=''}
+}
+el('filter').oninput=draw;el('refresh').onclick=()=>load();el('logout').onclick=()=>{fetch(host+'/auth/v1/logout?scope=local',{method:'POST',headers:{apikey,Authorization:'Bearer '+token}}).catch(()=>{});clearSession()}
+</script></html>

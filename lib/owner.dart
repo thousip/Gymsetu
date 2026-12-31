@@ -182,11 +182,17 @@ extension OwnerDesk on _Desk {
 
   Future<void> compose(RowData m, String group) async {
     if (!owner) return;
-    final text = group == 'All members'
+    if (group == 'Renewal reminders' && m['service'] == false)
+      return toast('Member opted out');
+    final text = group == 'Win back'
+        ? "Hi ${m['name']}, we miss you at ${data['gym']}! Would you like help planning your next session?"
+        : group == 'All members'
         ? "Hi ${m['name']}! — ${data['gym']}"
         : draftText(m, data['gym'], birthday: group == 'Birthdays');
     final msg = await form('Review WhatsApp message', {
-      'Message': text,
+      'Message': group == 'Renewal reminders' && m['link'] != null
+          ? "$text\n${m['link']}"
+          : text,
     }, action: 'Open WhatsApp');
     if (msg == null) return;
     if (m['phone'] == '') return toast('Add a phone number in Members first');

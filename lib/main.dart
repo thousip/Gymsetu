@@ -13,18 +13,23 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'model.dart';
+import 'features.dart';
+import 'config.dart';
+import 'package:speech_to_text/speech_to_text.dart';
 import 'motion.dart';
+part 'suite.dart';
+part 'studio.dart';
 part 'owner.dart';
 
 const lime = Color(0xffcefa68),
     ink = Color(0xff15231f),
     green = Color(0xff146b50);
-const endpoint = String.fromEnvironment('SUPABASE_URL');
-const key = String.fromEnvironment('SUPABASE_ANON_KEY');
-const cloud = endpoint != '' && key != '';
+bool connected = false;
+bool cloud = false;
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  if (cloud) await Supabase.initialize(url: endpoint, publishableKey: key);
+  connected = cloud = endpoint.isNotEmpty && key.isNotEmpty;
+  if (connected) await Supabase.initialize(url: endpoint, publishableKey: key);
   runApp(const GymSetu());
 }
 
@@ -80,7 +85,7 @@ class Desk extends StatefulWidget {
 }
 
 class _Desk extends State<Desk> {
-  RowData data = {};
+  RowData data = {}, account = {};
   String branch = '', query = '', filter = 'All', error = '';
   bool introduced = false;
   bool owner = true, ready = false, syncing = false, dirty = false;
@@ -126,12 +131,16 @@ class _Desk extends State<Desk> {
       if (saved != null) {
         final r = jsonDecode(saved);
         data = r['data'];
+        owner = r['owner'] ?? true;
         version = r['version'];
         dirty = r['dirty'];
       } else if (!cloud) {
         data = sample();
       }
-      if (data.isNotEmpty) branch = list('branches').first;
+      if (data.isNotEmpty) {
+        upgrade(data);
+        branch = list('branches').first;
+      }
       if (cloud) {
         await sync();
         timer ??= Timer.periodic(const Duration(seconds: 30), (_) => sync());
@@ -142,42 +151,97 @@ class _Desk extends State<Desk> {
 
   Future<void> persist() => prefs.setString(
     cache,
-    jsonEncode({'data': data, 'version': version, 'dirty': dirty}),
+    jsonEncode({
+      'data': data,
+      'version': version,
+      'dirty': dirty,
+      'owner': cloud ? owner : true,
+    }),
   );
   Future<void> sync() async {
     if (!cloud || syncing || db.auth.currentUser == null || error == 'Conflict')
       return;
-    if (!mounted) return;
+    if (!mounted || (!dirty && ModalRoute.of(context)?.isCurrent == false))
+      return;
     setState(() => syncing = true);
     final before = revision;
     try {
-      final id = db.auth.currentUser!.id;
-      if (dirty) {
-        final r = await db.rpc(
-          'save_gym',
-          params: {
-            'expected': version,
-            'payload': jsonDecode(jsonEncode(data)),
-          },
-        );
-        if (r == -1) {
-          error = 'Conflict';
+      final writing = dirty;
+      final body = writing
+          ? {
+              'action': 'write',
+              'expected': version,
+              'trainer': !owner,
+              'payload': jsonDecode(jsonEncode(data)),
+            }
+          : {'action': 'read'};
+      final r = (await db.functions.invoke('gymsetu', body: body)).data;
+      if (!mounted) return;
+      if (r['billing'] == true) {
+        account = r['account'] ?? {};
+        error = 'Subscription required';
+        dirty = false;
+        owner = true;
+        data = {};
+        version = 0;
+        await prefs.remove(cache);
+        return;
+      }
+      if (r['blocked'] == true) {
+        data = {};
+        dirty = false;
+        version = 0;
+        error = 'Suspended';
+        await prefs.remove(cache);
+        return;
+      }
+      if (r['conflict'] == true) {
+        if (!owner && r['revoked'] == true) {
+          data = {};
+          dirty = false;
+          owner = true;
+          version = 0;
+          tab = 0;
+          await prefs.remove(cache);
+          error = 'Access changed';
           return;
         }
-        version = r;
+        error = 'Conflict';
+        return;
+      }
+      if (writing) {
+        version = r['version'];
+        if (!owner && r['canonical'] != null && revision == before) {
+          data = r['canonical'];
+          upgrade(data);
+        }
         dirty = revision != before;
       } else {
-        final r = await db
-            .from('gyms')
-            .select()
-            .eq('owner_id', id)
-            .maybeSingle();
         if (before != revision) return;
-        if (r != null && r['version'] != version) {
-          data = r['payload'];
-          version = r['version'];
+        account = r['account'] ?? {};
+        final row = r['workspace'];
+        if (row == null && version != 0) {
+          data = {};
+          version = 0;
+          owner = true;
+          tab = 0;
+          await prefs.remove(cache);
+        }
+        if (row != null &&
+            (row['version'] != version || row['trainer'] == owner || !owner)) {
+          final old = data.isEmpty ? null : list('log').firstOrNull;
+          data = row['payload'];
+          upgrade(data);
+          version = row['version'];
+          owner = !row['trainer'];
+          if (!owner && tab == 3) tab = 0;
           if (!list('branches').contains(branch))
             branch = list('branches').first;
+          final recent = list('log').firstOrNull;
+          if (owner &&
+              recent?['role'] == 'Trainer' &&
+              old?['at'] != recent['at'])
+            toast(recent['text']);
         }
       }
       error = '';
@@ -191,6 +255,8 @@ class _Desk extends State<Desk> {
   }
 
   void save(String what) {
+    if (data.isEmpty) return;
+    upgrade(data);
     revision++;
     list('log').insert(0, {
       'text': what,
@@ -235,7 +301,9 @@ class _Desk extends State<Desk> {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 14),
                   child: TextFormField(
-                    maxLines: f == 'Message' ? 5 : 1,
+                    maxLines: ['Message', 'Workout', 'Nutrition'].contains(f)
+                        ? 5
+                        : 1,
                     initialValue: fields[f],
                     obscureText: f == 'Password',
                     decoration: InputDecoration(labelText: f),
@@ -480,6 +548,12 @@ class _Desk extends State<Desk> {
             Expanded(child: heading('Overview', 32)),
             if (owner)
               IconButton.filledTonal(
+                tooltip: 'Ask GymSetu',
+                onPressed: assistant,
+                icon: const Icon(Icons.auto_awesome_outlined),
+              ),
+            if (owner)
+              IconButton.filledTonal(
                 tooltip: 'Renewal desk',
                 onPressed: renewals,
                 icon: Badge(
@@ -610,6 +684,18 @@ class _Desk extends State<Desk> {
             "${members.where((m) => queueFor(m, list('payments')) == 'Due today').length} due today • ${members.where((m) => queueFor(m, list('payments')) == 'Owner decision').length} need a decision",
             renewals,
           ),
+        if (can('Enquiries') &&
+            here('leads').any(
+              (r) =>
+                  !['Joined', 'Lost'].contains(r['Stage']) &&
+                  r['Follow-up'].compareTo(day()) <= 0,
+            ))
+          tile(
+            Icons.event_note,
+            'Follow-ups due',
+            'Review enquiries and trials',
+            leads,
+          ),
         section('Renewals', 'View all', () => go(1, 'Renewals')),
         if (due.isEmpty) small('No renewals due this week.'),
         for (final m in due.take(4)) member(m),
@@ -632,7 +718,11 @@ class _Desk extends State<Desk> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        section('Members', '+ Add member', () => edit()),
+        section(
+          'Members',
+          can('Add members') ? '+ Add member' : null,
+          () => edit(),
+        ),
         TextField(
           onChanged: (v) => setState(() => query = v),
           decoration: const InputDecoration(
@@ -692,7 +782,14 @@ class _Desk extends State<Desk> {
       'Telugu',
     ]);
     if (language == null) return;
-    final m = old ?? {'id': token(), 'branch': branch, 'until': day(-1)};
+    final m =
+        old ??
+        <String, dynamic>{
+          'id': token(),
+          'joined': day(),
+          'branch': branch,
+          'until': day(-1),
+        };
     if (old != null)
       m['previous'] = {
         for (final k in ['name', 'phone', 'birthday', 'plan', 'language'])
@@ -712,13 +809,20 @@ class _Desk extends State<Desk> {
 
   Future<void> profile(RowData m) async {
     final action = await choose(m['name'], [
-      'Membership card',
-      'Update photo',
-      'Edit details',
+      if (can('Share cards')) 'Membership card',
+      if (can('Edit members')) ...['Update photo', 'Edit details'],
+      if (can('Coaching')) 'Coaching',
+      if (!owner && can('Remove members')) 'Remove',
       'Attendance history',
       if (owner) ...[
         'Record cash',
-        if (m['frozen'] != null) 'Resume' else if (left(m) >= 0) 'Freeze',
+        cloud ? 'Razorpay link' : 'Test online payment',
+        'Referral',
+        'WhatsApp consent',
+        if (m['frozen'] != null)
+          'Resume'
+        else if (left(m) >= 0 && data['policies']['freeze'] == true)
+          'Freeze',
         if (list('branches').length > 1) 'Transfer',
         if (m['previous'] != null) 'Undo edit',
         'Remove',
@@ -726,6 +830,15 @@ class _Desk extends State<Desk> {
     ]);
     if (action == null) return;
     switch (action) {
+      case 'Coaching':
+        return coaching(m);
+      case 'Referral':
+        return referral(m);
+      case 'WhatsApp consent':
+        return consent(m);
+      case 'Test online payment':
+      case 'Razorpay link':
+        return checkout(m);
       case 'Membership card':
         return card(m);
       case 'Edit details':
@@ -751,14 +864,32 @@ class _Desk extends State<Desk> {
         if (!await unlock()) return;
         if (list('payments').any((p) => p['id'] == m['id'] && p['pending']))
           return toast('Approval already pending');
+        if (balance(m) == 0) {
+          if (!await confirm(
+            'Apply credit?',
+            'Use available credit to request renewal?',
+          ))
+            return;
+          list('payments').insert(0, {
+            'id': m['id'],
+            'amount': 0,
+            'credit': membershipPrice(m['plan']),
+            'pending': true,
+            'days': m['plan']['days'],
+            'branch': branch,
+            'date': day(),
+          });
+          break;
+        }
         final r = await form('Cash received', {
-          'Amount': m['plan']['price'].toString(),
+          'Amount': balance(m).toString(),
         });
         if (r == null) return;
         list('payments').insert(0, {
           'id': m['id'],
           'date': day(),
           'amount': int.parse(r['Amount']!),
+          'credit': m['credit'] ?? 0,
           'pending': true,
           'days': m['plan']['days'],
           'branch': branch,
@@ -881,6 +1012,7 @@ class _Desk extends State<Desk> {
   }
 
   Future<void> scan() async {
+    if (!can('Check in')) return toast('Ask your owner for check-in access');
     final method = await choose('Check in', ['Scan QR', 'Enter member ID']);
     if (method == null || !mounted) return;
     String? code;
@@ -983,6 +1115,8 @@ class _Desk extends State<Desk> {
     ))
       return;
     p['pending'] = false;
+    m.remove('link');
+    m['credit'] = ((m['credit'] ?? 0) - (p['credit'] ?? 0)).clamp(0, 99999999);
     renew(m, p['days']);
     save("Approved ${m['name']}");
   }
@@ -1002,7 +1136,7 @@ class _Desk extends State<Desk> {
               members.firstWhere((m) => pick.endsWith(m['id'].substring(0, 8))),
             );
         }),
-        small('Cash payments require a separate approval.'),
+        small('Membership starts after owner approval.'),
         gap(),
         for (final pending in [true, false]) ...[
           section(pending ? 'Awaiting approval' : 'Approved'),
@@ -1012,7 +1146,7 @@ class _Desk extends State<Desk> {
             tile(
               pending ? Icons.timelapse : Icons.verified_outlined,
               byId(p['id'])?['name'] ?? 'Member',
-              "${money(p['amount'])} • ${p['date']}",
+              "${money(p['amount'])} • ${p['source'] ?? 'Cash'} • ${p['date']}",
               () => approve(p),
               end: pending
                   ? TextButton(
@@ -1077,6 +1211,8 @@ class _Desk extends State<Desk> {
       final v = formData[f[0].toUpperCase() + f.substring(1)]!;
       item[f] = ['days', 'price'].contains(f) ? int.parse(v) : v;
     }
+    if (k == 'plans' && item['price'] <= (old?['discount'] ?? 0))
+      return toast('Price must exceed discount');
     if (k == 'plans' && rows.any((r) => r != old && r['name'] == item['name']))
       return toast('Plan already exists');
     if (old == null) {
@@ -1100,8 +1236,9 @@ class _Desk extends State<Desk> {
         .where(
           (m) => switch (group) {
             'Birthdays' =>
-              m['birthday'] == DateFormat('dd-MM').format(DateTime.now()),
-            _ => true,
+              m['marketing'] == true &&
+                  m['birthday'] == DateFormat('dd-MM').format(DateTime.now()),
+            _ => m['marketing'] == true,
           },
         )
         .toList();
@@ -1159,15 +1296,49 @@ class _Desk extends State<Desk> {
           outreach,
         ),
         tile(
+          Icons.auto_awesome,
+          'Campaign studio',
+          'Posters, offers and scheduling',
+          campaigns,
+        ),
+        tile(
           Icons.person_search_outlined,
           'Enquiries',
-          'Leads and follow-ups',
-          () => manage('leads', 'Enquiries', [
-            'Name',
-            'Phone',
-            'Stage',
-            'Follow-up',
-          ]),
+          'Trials and follow-ups',
+          leads,
+        ),
+        tile(Icons.redeem, 'Referrals', 'Approve days and discounts', rewards),
+        tile(
+          Icons.admin_panel_settings_outlined,
+          'Trainer access',
+          'Branch permissions',
+          access,
+        ),
+        tile(
+          Icons.insights,
+          'All branches',
+          'Cash flow and conversions',
+          report,
+        ),
+        tile(
+          Icons.tune,
+          'Gym preferences',
+          'Freezing and notifications',
+          policy,
+        ),
+        tile(
+          Icons.local_offer_outlined,
+          'Plan benefits',
+          'Discounts and personal training',
+          planExtras,
+        ),
+        tile(
+          Icons.credit_card,
+          'GymSetu subscription',
+          cloud
+              ? "${account['plan'] ?? 'Pilot'} • ${account['valid_until'] ?? 'Setup and pricing'}"
+              : "Test • ${data['testPlan'] ?? 'Setup and pricing'} ${data['testUntil'] ?? ''}",
+          () => checkout(),
         ),
         section('Owner tools'),
         tile(
@@ -1223,7 +1394,23 @@ class _Desk extends State<Desk> {
           },
         ),
       ],
+      if (!owner && can('Enquiries'))
+        tile(Icons.person_search, 'Enquiries', 'Follow-ups', leads),
       section('Preferences'),
+      if (connected && !cloud)
+        tile(
+          Icons.cloud_outlined,
+          'Cloud sign in',
+          'Keep demo data separate',
+          () {
+            cloud = true;
+            owner = true;
+            data = {};
+            version = 0;
+            go(0);
+            start();
+          },
+        ),
       tile(Icons.contrast, 'Appearance', 'System, light or dark', () async {
         final s = await choose('Appearance', ['System', 'Light', 'Dark']);
         if (s == null) return;
@@ -1255,6 +1442,8 @@ class _Desk extends State<Desk> {
             await db.auth.signOut();
             data = {};
             version = 0;
+            owner = true;
+            account = {};
             error = '';
             go(0);
           },
@@ -1262,7 +1451,7 @@ class _Desk extends State<Desk> {
     ],
   );
   Future<void> login(bool register) async {
-    final r = await form(register ? 'Create account' : 'Owner sign in', {
+    final r = await form(register ? 'Create account' : 'Sign in', {
       'Email': '',
       'Password': '',
     }, action: 'Continue');
@@ -1292,22 +1481,58 @@ class _Desk extends State<Desk> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.bolt, size: 60),
+              const Mark(size: 76),
+              gap(18),
               heading('GymSetu', 36),
+              gap(6),
+              small('Your gym, in one place.'),
               gap(24),
-              if (db.auth.currentUser == null) ...[
+              if (db.auth.currentUser != null && !syncing)
+                TextButton(
+                  onPressed: () async {
+                    timer?.cancel();
+                    timer = null;
+                    await db.auth.signOut();
+                    if (mounted) setState(() => error = '');
+                  },
+                  child: const Text('Sign out'),
+                ),
+              if (syncing)
+                const CircularProgressIndicator()
+              else if (db.auth.currentUser == null) ...[
                 FilledButton(
                   onPressed: () => login(false),
-                  child: const Text('Owner sign in'),
+                  child: const Text('Sign in'),
                 ),
                 TextButton(
                   onPressed: () => login(true),
                   child: const Text('Create account'),
                 ),
+                TextButton(
+                  onPressed: () async {
+                    cloud = false;
+                    owner = true;
+                    await start();
+                  },
+                  child: const Text('Explore demo'),
+                ),
+              ] else if (error == 'Subscription required') ...[
+                FilledButton(
+                  onPressed: () => checkout(),
+                  child: const Text('Set up or renew subscription'),
+                ),
+                TextButton(
+                  onPressed: sync,
+                  child: const Text('Refresh payment status'),
+                ),
               ] else if (error.isNotEmpty)
                 FilledButton(
                   onPressed: sync,
-                  child: const Text('Retry connection'),
+                  child: Text(
+                    error == 'Suspended'
+                        ? 'Suspended • Retry'
+                        : 'Retry connection',
+                  ),
                 )
               else
                 FilledButton(
@@ -1318,6 +1543,7 @@ class _Desk extends State<Desk> {
                     });
                     if (f == null) return;
                     branch = f['Branch name']!;
+                    owner = true;
                     data = empty(f['Gym name']!, branch);
                     save('Workspace created');
                   },
@@ -1385,8 +1611,19 @@ class _Desk extends State<Desk> {
                 ),
                 if (syncing) const LinearProgressIndicator(minHeight: 2),
                 if (error == 'Conflict')
-                  const Text(
-                    'Cloud changes detected. Local edits paused for review.',
+                  TextButton(
+                    onPressed: () async {
+                      if (await confirm(
+                        'Reload cloud copy?',
+                        'Discard unsynced changes on this device?',
+                      )) {
+                        dirty = false;
+                        version = -1;
+                        error = '';
+                        await sync();
+                      }
+                    },
+                    child: const Text('Sync conflict • Review cloud reload'),
                   ),
                 Expanded(
                   child: Reveal(
